@@ -1,113 +1,76 @@
-# Darkest Dungeon Combat Simulator
+<p align="center"><img src="assets/banner.svg" alt="Darkest Dungeon combat agents: 84.1 % of long expeditions completed with no death and no retreat" width="100%"></p>
 
-Turn-based combat simulator for Darkest Dungeon, designed as a Gym environment for RL training.
+# Darkest Dungeon combat agents
 
-## Setup
+A numeric reimplementation of *Darkest Dungeon*'s turn-based combat, exposed as a
+**Gymnasium** environment, with **MaskablePPO** agents trained to play full multi-combat
+expeditions, and a campaign simulator that wraps the combat in the game's week-by-week loop.
+Every rule is read from the installed game's own data files, not re-typed from a wiki.
+
+**[Results](#results) · [Run it](#running-it) · [Layout](#repository-layout) · [Limitations](#limitations) · [Full report](docs/REPORT.md) · [Lab notebook](docs/findings/INDEX.md)**
+
+## Results
+
+**The combat policy.** Evaluated on a fixed, reproducible ruler: 446 party compositions × 3
+expedition lengths × 4 seeds = 5,352 episodes per checkpoint, paired by scenario. Success means the
+expedition was completed with no hero dead and no retreat.
+
+| Expedition length | Short | Medium | Long |
+|---|---|---|---|
+| Success, shipped checkpoint | **97.4 %** | **94.6 %** | **84.1 %** |
+
+Recipe: 12M steps, 12 parallel environments, batch 256, linear learning-rate decay, about 2 h 50 min
+on one desktop. Invalid actions are masked; the reward is win/loss plus potential-based shaping
+(Ng, Harada & Russell 1999), so the shaping cannot change which policy is optimal.
+
+**What the experiments settled** (each with its verdict in [`docs/findings/INDEX.md`](docs/findings/INDEX.md)):
+
+- **One seed is not evidence.** Between-seed variance exceeds the paired standard error, so every
+  training claim is replicated on two seeds.
+- **The "best" checkpoint saved during training was not the best.** The final weights beat
+  `best_model.zip` on every band (+6.7 points on long expeditions).
+- **The optimiser was the bottleneck, not the data.** Linear learning-rate decay was the largest
+  single-flag gain and moved the useful training budget from 6M to 12M steps.
+- **A threat forecast in the observation is demonstrably used** (McNemar p = 0.013); its
+  refinements were null.
+- **Zero-shot transfer to unseen hero classes is closed**: five mechanisms, including a custom
+  policy head, five null results. A new class needs data, not architecture.
+
+**The campaign.** 80 campaigns × 60 simulated weeks per point, mean ± 2 standard errors:
+
+![The campaign simulator, version by version](docs/figures/campaign_curve.png)
+
+Heroes lost per 60 weeks fell from 66 to 31. Read it in two colours: 23 of those 35 came from making
+the simulator more faithful (two economy bugs and one engine bug), and 12 from the two decision fixes
+that are the player actually improving, the only steps that moved quest success (0.62 to 0.72). The
+gap to an expert player is still large: about 4× the deaths (30 against 8) and a third of the bosses.
+
+## Running it
+
+You need your own copy of **Darkest Dungeon** (Steam): the combat rules are parsed from its data
+files at run time, and none of them are in this repository. Developed on Python 3.14.
 
 ```bash
 pip install -r requirements.txt
+
+# point at your install if it is not the default Steam path in data/paths.py
+export DDSIM_GAME_DIR="/path/to/steamapps/common/DarkestDungeon"   # PowerShell: $env:DDSIM_GAME_DIR = "..."
+
+python train.py --check                     # Gymnasium API compliance check
+python train.py --timesteps 200000          # train on the fixed scenario: 2 Crusaders vs 2 Cultist Brawlers
+python train.py --play                      # watch the trained policy play one fight
+python -m pytest tests/engine -q            # the combat engine's tests
 ```
 
-Requires the game installed at `D:\Program Files (x86)\Steam\steamapps\common\DarkestDungeon` and the CSV exports in this repo.
-
-## Run tests
-
-```bash
-# All tests
-python -m pytest tests/ -v
-
-# Individual test files
-python tests/data/test_loader.py
-python tests/engine/test_position.py
-python tests/engine/test_resolution.py
-python tests/engine/test_combat.py
-python tests/env/test_env.py
-python tests/data/test_composition.py
-python tests/engine/test_gaps.py
-python tests/env/test_reward.py
-python tests/engine/test_torchlight.py
-python tests/engine/test_monster_ai.py
-python tests/env/test_hero_level.py
-python tests/engine/test_aoe.py
-python tests/engine/test_transform.py
-python tests/engine/test_monster_ai_friendly.py
-python tests/engine/test_bonus_initiative.py
-python tests/data/test_enemy_comps.py
-python tests/env/test_expedition_env.py
-python tests/data/test_comp_loadout.py
-python tests/data/test_provision_loader.py
-python tests/engine/test_hero_move_crit_deathsdoor.py
-python tests/engine/test_buff_duration_fallback.py
-python tests/engine/test_on_crit_passives.py
-python tests/engine/test_move_action.py
-python tests/engine/test_position_gap_and_pass_turn.py
-python tests/env/test_provisions_combat.py
-python tests/engine/test_reinforcements.py
-python tests/engine/test_deaths_door_tiers.py
-python tests/engine/test_heart_attack.py
-python tests/engine/test_carry_over_reset.py
-python tests/env/test_expedition_sequence_env.py
-python tests/env/test_expedition_reward.py
-```
-
-## Data sources
-
-Two sources, both required:
-
-| Source | Path | Purpose |
-|---|---|---|
-| Game install (.darkest, .json) | `D:\Program Files (x86)\Steam\steamapps\common\DarkestDungeon` | Canonical combat math, buffs, effects, skill level scaling |
-| CSV exports | `metadata/HEROES/`, `metadata/SKILLS/`, `metadata/ENEMIES/`, `metadata/TRINKETS/`, `metadata/QUIRKS/`, `metadata/CAMP_SKILLS/`, `metadata/COMPS/` | Metadata indexing (hero roster, skill-to-hero mapping). Only HEROES, COMPS and ENEMY_COMPS are read by code; the rest are reference. |
-
-Loading everything:
+Using the engine and the environment directly:
 
 ```python
-from data.data_loader import DataLoader
-store = DataLoader.load_all("SIM", "D:/.../DarkestDungeon")
-# store.heroes — 18 heroes from .info.darkest (15 vanilla + 3 DLC: shieldbreaker, musketeer, flagellant)
-# store.enemies — 246 enemy variants
-# store.buffs — 2529 buff definitions (base game + DLC packages)
-# store.effects — 1809 effect templates (base game + DLC packages)
-# store.rules — all combat constants from rules.json
-```
-
-CSVs only for metadata — all numeric truth is in the game install.
-
-## Usage
-
-```python
-from engine import SeededRNG, CombatEngine
-from data.data_loader import DataLoader
-
-store = DataLoader.load_all("SIM", "D:/.../DarkestDungeon")
-rng = SeededRNG(42)
-engine = CombatEngine(store, rng)
-
-crusader = store.heroes["crusader"]
-brawler = store.enemies["cultist_brawler_A"]
-
-engine.reset(hero_defs=[crusader, crusader], enemy_defs=[brawler, brawler])
-
-while not engine.done:
-    actions = engine.get_valid_actions(0)
-    if actions:
-        engine.submit_action(actions[0])
-    result = engine.step()
-    print(f"Round {result.info['round']}: {result.info.get('log', [])[-1:]}")
-```
-
-Gym environment:
-
-```python
-import numpy as np
 from env import DarkestDungeonEnv
 
 env = DarkestDungeonEnv()
 obs, info = env.reset(seed=42, options={
     "hero_ids": ["crusader", "crusader"],
     "enemy_ids": ["cultist_brawler_A", "cultist_brawler_A"],
-    "torch_level": 100.0,       # optional, 0-100, defaults to brightest (100)
-    "hero_levels": [4, 4],      # optional Resolve Level 1-6 per hero; omit for max tier
 })
 done = False
 while not done:
@@ -116,63 +79,48 @@ while not done:
     done = terminated or truncated
 ```
 
-Full expedition (one episode = an 8-18 combat trip with the same 4 heroes, HP/stress/Death's-Door/mortality-tier carried between combats, provisions, reinforcements):
+**What does not run from this checkout.** The expedition modes (`--expedition`,
+`--full-expedition`), the 5,352-episode evaluation and the tests that use them sample real party
+compositions from `metadata/COMPS/`, which is derived from game data and not redistributed. Without
+it they stop with `no usable hero comps found`. Trained checkpoints are not included either. Every
+command used for the results above is in [`docs/COMMANDS.md`](docs/COMMANDS.md).
 
-```python
-from env import ExpeditionSequenceEnv
-
-env = ExpeditionSequenceEnv(sampler_seed=42)
-obs, info = env.reset(seed=42)  # samples a real comp, zone, difficulty tier, and expedition length
-done = False
-while not done:
-    action = env.action_space.sample()
-    obs, reward, terminated, truncated, info = env.step(action)
-    done = terminated or truncated
-# episode ends on a full party wipe or the last sampled combat finishing —
-# a single hero death does not end it, the expedition continues with survivors
-```
-
-## Project structure
+## Repository layout
 
 ```
-├── data/           # Data loaders + typed definitions
-├── engine/         # Combat engine + state + resolution
-├── env/            # Gym environment wrapper
-├── tests/          # tests across all layers
-├── tools/          # Diagnostics: analyze_behaviour, battle_report, analyze_coverage, summarize_eval
-├── models/         # The 3 live checkpoints
-├── logs/           # SB3 EvalCallback output, written by train.py
-├── metadata/       # The 8 metadata CSV dirs: HEROES, SKILLS, ENEMIES, TRINKETS,
-│                   # QUIRKS, CAMP_SKILLS, COMPS, and the generated ENEMY_COMPS
-├── docs/           # ASSUMPTIONS, CHANGELOG, BRIDGE, DECOMP, PLAYBOOK, NEXT,
-│                   # WIKI_MECHANICS, COMMANDS, findings/, changelog/, assumptions/
-├── captures/       # Reference screenshots — not code, not read by anything
-├── AGENTS.md       # OpenCode instructions
-└── archive/        # Superseded checkpoints, past train/eval logs, prompts,
-                    # and the stale ARCHITECTURE.md / PHASE0_REPORT.md
+data/          loaders for the game's data files, typed definitions
+engine/        the combat engine: turn order, hit/crit/damage, buffs, Death's Door, monster AI
+env/           Gymnasium wrappers: one fight, one expedition, a full 8-18 combat expedition
+train.py       MaskablePPO training (sb3-contrib), every mode and flag
+eval_expedition.py   the paired evaluation ruler
+campaign/      the campaign simulator: weeks, town, quest board, the learning curve above
+bridge/        an advisor that reads the running game's save files and suggests the move
+tools/         diagnostics, oracles checked against the live game, behaviour reports
+tests/         mirrors the source tree
+docs/          REPORT (the write-up), findings/ (every experiment and its verdict),
+               ASSUMPTIONS (what is implemented and what is not), CHANGELOG, COMMANDS
 ```
-
-The metadata CSV directories moved into `metadata/` on 2026-08-20. **`CSV_DIR` is still
-the repo root** — it is hardcoded in `env/gym_env.py` and re-declared across the tests,
-all of which pass it to a loader rather than naming a subdirectory. The extra level is
-known in one place, `data/csv_loader.py::csv_root`, which falls back to `csv_dir` when
-there is no `metadata/`.
 
 ## Design principles
 
-- **CSV only for metadata.** All combat math comes from game install files.
-- **Buffs are the universal modifier.** Damage, stats, resistances — everything modifies through buffs.
-- **Seeded RNG everywhere.** Every random draw goes through `SeededRNG` for deterministic reproduction.
-- **Reward is potential-based shaping + terminal bonus.** Per step,
-`reward = SHAPING_GAMMA·Φ(s') - Φ(s) + turn_penalty - STRESS_TICK_PENALTY·stress_gained`, where `Φ` is a mean per-side score built from HP%, stress%, affliction/virtue, and death state (see `_hero_score`/`_enemy_score`/`_compute_potential` in `env/gym_env.py`). Plus a terminal win/lose bonus. **Every one of those constants is actively tuned — read
-them from `env/gym_env.py`, not from this sentence**, which said `-0.02` and `-3.0`
-for a long time after they had become `-0.10`/`-0.01` and `-50.0`. This follows Ng/Harada/Russell (1999) potential-based shaping, which guarantees the shaping doesn't change which policy is optimal — see `docs/ASSUMPTIONS.md` for the full design rationale and `tests/env/test_reward.py` for the tests backing it. `ExpeditionSequenceEnv` layers a second, independent potential-based term on top (aggregate living-party stress) plus a flat one-time `REWARD_HERO_DEATH` penalty on an actual hero death — see `env/expedition_sequence_env.py` and `tests/env/test_expedition_reward.py`.
+- **Game files are the source of truth.** Damage, buffs, effects and skill scaling are parsed from
+  the install; CSVs only index metadata.
+- **Buffs are the universal modifier.** Damage, stats and resistances all change through buffs.
+- **Seeded RNG everywhere**, so any episode can be replayed exactly.
+- **Reward is potential-based shaping plus a terminal bonus.** The constants are actively tuned:
+  read them in `env/gym_env.py`, not in prose. `docs/ASSUMPTIONS.md` has the rationale and
+  `tests/env/test_reward.py` the tests behind it.
 
-### Assumptions and data gaps
+## Limitations
 
-See `docs/ASSUMPTIONS.md` for the full, current list. Key items:
-- CSV shows only max-level skill values; game files have 5 levels per skill
-- Enemy encounter tables **are** parsed (`data/enemy_comp_loader.py`, `store.enemy_comps`) — 1105 real hall/room/boss/stall/named comps across the 5 core zones, straight from `dungeons/<zone>/<zone>.<tier>.mash.darkest`; a browsable snapshot lives in `metadata/ENEMY_COMPS/<zone>.json`. `.conditional.` (rare special-event) files and DLC zones aren't loaded — see docs/ASSUMPTIONS.md
-- No Crimson Curse (Guard, Riposte, Stealth, Torchlight, and Monster AI **are** implemented)
-- Monster AI uses real `base.monster_brains.json` weights and now models essentially every skill/target desire type, including monsters healing/buffing their own side — see docs/ASSUMPTIONS.md for exactly which two mechanics are still declared out of scope (The Hag's hero-capture mechanic, the Ancestor's phase-transition trigger)
-- Provisions (bandage/antivenom/holy_water/laudanum as free in-combat actions, food as a between-combat heal), reinforcements, the Move action, per-class on-crit passives, and the 3-tier Death's Door/heart-attack system **are** implemented (`env/expedition_sequence_env.py`'s `ExpeditionSequenceEnv`, one Gym episode = a full multi-combat expedition). Camping/provisioning-phase, dungeon exploration/traversal, curios, and torch decay over travel remain out of scope
+- **Requires the game**, and the expedition-level work cannot be reproduced from this checkout
+  alone (see above).
+- **Everything is measured in the simulator.** Fidelity is checked against the running game with
+  independent oracles for damage and hit chance, but not every mechanic is covered: no Crimson
+  Curse content, no curios or exploration outside the campaign layer, and the two boss mechanics
+  listed in `docs/ASSUMPTIONS.md` are out of scope.
+- **The campaign player is well short of an expert** (about 4× the deaths), and part of its
+  improvement curve is the simulator getting more faithful, not the player getting better.
+- **Code comments and docs mix English and Spanish.**
+
+Fan project, not affiliated with Red Hook Studios.
